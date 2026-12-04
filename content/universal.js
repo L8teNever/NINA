@@ -1063,6 +1063,17 @@
   // ── Auto-skip ────────────────────────────────────────────────────────────────
   const isYouTube = window.location.hostname.includes('youtube.com') || window.location.hostname.includes('youtu.be');
 
+  // The only thing NINA may click on YouTube: the "skip ad" button. The generic
+  // lists below must never run there. They match any element with "intro",
+  // "skip" or "credits" in its label, which on YouTube includes suggested
+  // videos and chapters, so NINA opened another video by itself.
+  // (Sponsor/intro segments are handled by youtube-dislike.js.)
+  const YOUTUBE_AD_SKIP_SELECTORS = [
+    '.ytp-skip-ad-button',
+    '.ytp-ad-skip-button',
+    '.ytp-ad-skip-button-modern'
+  ];
+
   const SKIP_SELECTORS = [
     // Disney+
     '.skip-head',
@@ -1070,11 +1081,6 @@
     
     // Joyn
     '.vjs-skip-button',
-    
-    // YouTube
-    '.ytp-ad-skip-button',
-    '.ytp-skip-ad-button',
-    '.ytp-ad-skip-button-hover',
     
     // Crunchyroll
     '.erc-skip-button',
@@ -1115,12 +1121,6 @@
     // Disney+ Up Next
     '.up-next-play-button',
     '[data-testid="up-next-play-button"]',
-
-    // YouTube's "next video" is an algorithmic suggestion, not a real next
-    // episode — auto-advancing through it isn't wanted the way it is for
-    // Netflix. .ytp-next-button was here before and caused exactly that
-    // (plus randomly skipping Shorts, since Shorts reuses the same class).
-    // Deliberately not included.
 
     // Joyn next
     '.next-episode-btn',
@@ -1239,63 +1239,17 @@
     return out;
   }
 
-  function isYouTubeForbiddenElement(el) {
-    if (!isYouTube) return false;
-    let curr = el;
-    while (curr && curr !== document.body) {
-      if (curr.classList && curr.classList.length > 0) {
-        for (let i = 0; i < curr.classList.length; i++) {
-          const cls = curr.classList[i];
-          if (typeof cls === 'string' && (cls.includes('ytp-chapter') || cls.includes('ytp-chapters'))) {
-            return true;
-          }
-        }
-      }
-      if (curr.id === 'panels' || curr.tagName === 'YTD-ENGAGEMENT-PANEL-SECTION-LIST-RENDERER') {
-        return true;
-      }
-      const tag = curr.tagName;
-      if (tag === 'YTD-MACRO-MARKERS-LIST-ITEM-RENDERER' || 
-          tag === 'YTD-PLAYLIST-PANEL-VIDEO-RENDERER' ||
-          (curr.classList && curr.classList.contains('ytd-structured-description-content-renderer'))) {
-        return true;
-      }
-      curr = curr.parentElement;
-    }
-    return false;
-  }
-
   function findSkippable(selectors, texts) {
     for (const sel of selectors) {
-      const hits = queryAllShadow(document, sel);
-      for (const el of hits) {
-        if (isVisible(el)) {
-          if (isYouTubeForbiddenElement(el)) continue;
-          return el;
-        }
+      for (const el of queryAllShadow(document, sel)) {
+        if (isVisible(el)) return el;
       }
     }
-    // The text-matching fallback below exists for other sites whose "skip
-    // intro" buttons don't have stable CSS classes across versions. On
-    // YouTube it's pure risk with no upside: creators routinely name video
-    // chapters "Intro", "Sponsor", "Filler" etc., and those chapter
-    // markers are real clickable elements — the isYouTubeForbiddenElement
-    // guard below doesn't cover every chapter UI variant, so this ended up
-    // auto-clicking chapters by name and seeking through the video with
-    // SponsorBlock fully disabled. YouTube's real skip targets (ads) are
-    // already caught by the selector pass above, so just skip this for
-    // YouTube entirely rather than chase every chapter component YouTube
-    // ships.
-    if (!isYouTube) {
-      try {
-        const btns = collectButtons(document);
-        for (const el of btns) {
-          if (isVisible(el) && textMatches(el, texts)) {
-            if (isYouTubeForbiddenElement(el)) continue;
-            return el;
-          }
-        }
-      } catch (_) { }
+    // Fallback for sites whose skip buttons have no stable CSS classes
+    if (texts) {
+      for (const el of collectButtons(document)) {
+        if (isVisible(el) && textMatches(el, texts)) return el;
+      }
     }
     return null;
   }
@@ -2463,27 +2417,26 @@
     ensureYouTubeVolumeBoost();
     ensureOverlay();
     if (!autoSkipEnabled) return;
-    // YouTube reuses .ytp-next-button's class (from NEXT_SELECTORS, meant
-    // for other sites' "next episode" buttons) for the Shorts player's own
-    // "next short" arrow. That made this generic auto-advance logic
-    // randomly skip Shorts on its own. Shorts aren't episodic content this
-    // feature makes sense for anyway, so skip it there entirely.
-    if (location.pathname.startsWith('/shorts')) return;
     const now = Date.now();
     const main = findMainVideo();
     if (!main || main.offsetWidth < 50) return;
 
     if (!main.paused && (now - lastSkipTime) > SKIP_COOLDOWN) {
-      const btn = findSkippable(SKIP_SELECTORS, SKIP_TEXTS);
+      const btn = isYouTube
+        ? findSkippable(YOUTUBE_AD_SKIP_SELECTORS)
+        : findSkippable(SKIP_SELECTORS, SKIP_TEXTS);
       if (btn) {
         if (!btn._detectedAt) btn._detectedAt = now;
         if (now - btn._detectedAt >= autoSkipDelay * 1000) {
           lastSkipTime = now;
           robustClick(btn);
-          showToast('⏭ Intro übersprungen');
+          showToast(isYouTube ? '⏭ Werbung übersprungen' : '⏭ Intro übersprungen');
         }
         return;
       }
+
+      // YouTube's "next video" is only a suggestion, not a next episode
+      if (isYouTube) return;
 
       const nb = findSkippable(NEXT_SELECTORS, NEXT_TEXTS);
       if (nb && location.href !== lastNextHref) {
